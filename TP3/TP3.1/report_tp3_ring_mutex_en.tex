@@ -1,0 +1,320 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[english]{babel}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{graphicx}
+\usepackage{enumitem}
+\usepackage{lmodern}
+\usepackage[hidelinks]{hyperref}
+\setlength{\parskip}{0.5em}
+\setlength{\parindent}{0pt}
+\makeatletter
+\def\verbatim@font{\ttfamily\footnotesize}
+\makeatother
+
+\title{Mutual Exclusion on a Token Ring:\\
+Safety Verification with PDR, Interpolants and Invariants, and Spacer\\[0.3em]
+\large Practical Assignment 3, Exercise 1}
+\author{Samir Mansour\\ BSc in Computer Science, University of Minho}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\section{Introduction and sources}
+
+This report solves Exercise~1 of Practical Assignment~3: mutual exclusion on a ring of $N$ processes with a token. The code, the outputs and the plots are in the executed notebook \texttt{tp3\_ex1\_ring\_mutex\_en.ipynb}; every table below is copied from its output.
+
+\paragraph{Sources.} I use only the problem statement and \textbf{Chapter~4 of the course notes, parts~1, 2 and~3}. I cite them as [P1~p.$x$], [P2~p.$x$], [P3~p.$x$], where $x$ is the page of the PDF of that part (see the list at the end).
+
+\paragraph{Assumptions.} The course file \texttt{pdr\_lia.py} and the $k$-induction of TP2 were not available to me. I therefore wrote my own PDR, following the algorithm of [P2~pp.22--26], and used the $k$-induction conditions of [P1~p.7]. Only Exercise~1 was provided, so the other parts of the assignment are not covered.
+
+\section{The model (item 1)}
+
+Process $i\in\{0,\dots,N-1\}$ has Booleans $w_i$ (waiting), $c_i$ (critical section) and $t_i$ (holds the token). With $j=(i+1)\bmod N$ the moves are:
+\begin{center}\small
+\begin{tabular}{lll}
+\toprule
+rule & guard & effect\\
+\midrule
+request$_i$ & $\neg w_i\wedge\neg c_i$ & $w_i:=1$\\
+enter$_i$ & $w_i\wedge t_i$ & $w_i:=0,\ c_i:=1$\\
+exit$_i$ & $c_i$ & $c_i:=0,\ t_i:=0,\ t_j:=1$\\
+pass$_i$ & $\neg w_i\wedge\neg c_i\wedge t_i$ & $t_i:=0,\ t_j:=1$\\
+\bottomrule
+\end{tabular}
+\end{center}
+The initial states are those where all processes are inactive and only $t_0$ holds; the error condition is $E=\bigvee_{i<j}c_i\wedge c_j$ and the property is $P=\neg E$. This is a safe first-order transition system $\langle X,I,T,E\rangle$ in the sense of [P1~p.7].
+
+As in \emph{ficha9}, a state is a dictionary of Z3 Booleans built by \texttt{state(label,i)}, the $i$-th ``clone'' of the variables [P1~p.4], and \texttt{init}, \texttt{trans}, \texttt{error} are functions of states. The transition relation is the \emph{choice} between all moves [P2~p.7]: each move is ``guard $\wedge$ updates $\wedge$ frame'', where the frame keeps every other variable unchanged, so exactly one process moves. Two decisions: \emph{exit} also clears $w_i$ (``inactive'' means $\neg w_i\wedge\neg c_i$), and $N\ge2$ (with $N=1$ the token would be passed to the process itself). The dual system $\Sigma^\top=\langle Y,E,T^{-1},I\rangle$ [P1~pp.8--9] is built by \texttt{invert}.
+
+\paragraph{Validation.} I wrote the same rules a second time in plain Python, without Z3 (class \texttt{Explicit}). Test~1 of the notebook checks, for \emph{every} state of $N=2,3$ and for both variants, that the set of successors given by Z3 equals the one given by Python, and that exactly $3N\cdot2^{N-1}$ states are reachable for $N=2,\dots,6$ (the token holder is inactive, waiting or critical, and each of the other $N-1$ processes is waiting or inactive), none of them an error. The plain-Python semantics is also used to validate error traces and invariants.
+
+\section{$k$-induction fails (item 2)}
+
+For $G\,P$, $k$-induction checks $\mathsf{SAT}(I\wedge T^{k-1}\wedge\neg P^k)=\emptyset$ (base) and $\mathsf{SAT}(P^k\wedge T^k\wedge\neg P^{k+1})=\emptyset$ (step) [P1~p.7, p.16]. A model of the step formula is a counterexample to the inductive step; I ask Z3's \texttt{Optimize} for the one with the fewest true variables.
+
+\begin{verbatim}
+k-induction on P = not E (step = the inductive step fails)
+ N |     k=1     k=2     k=3     k=4     k=5     k=6
+ 2 |    step    step    step    step  proved  proved
+ 3 |    step    step    step    step    step    step
+ 4 |    step    step    step    step    step    step
+\end{verbatim}
+
+For $N=2$ the property is proved at $k=5$. For $N=3$ and $N=4$ every $k$ from 1 to 6 fails.
+
+\subsection{The counterexample and why it is unreachable}
+
+For $N=3$ and $k=1$ (\texttt{*} marks the token holder, \texttt{W} a waiting and \texttt{C} a critical process):
+\begin{verbatim}
+    p0  p1  p2 
+s0: W* .  C 
+s1: C* .  C    <- enter(0)
+
+s0 reachable from the initial state? False
+s0: process 2 is critical WITHOUT the token, process 0 is waiting WITH the token; P holds in
+    s0 but after enter(0) two processes are critical.
+\end{verbatim}
+(Z3 returns one of several equivalent minimal counterexamples; the executed notebook may show a different instance of the same kind.)
+
+A process enters the critical section only through \emph{enter}, which needs the token, and the token moves only by \emph{exit} or \emph{pass}. So in every reachable state (i)~$c_i\to t_i$ and (ii)~there is at most one token, $\neg(t_i\wedge t_j)$. Together they imply $P$. The state $s_0$ above breaks~(i): one process is critical without the token while another waiting process holds it. $P$ holds in $s_0$, but after \emph{enter} of that process two processes are critical. The inductive step starts from \emph{any} state satisfying $P$, reachable or not, and $P$ alone does not know fact~(i). The explicit enumeration confirms that $s_0$ is not reachable.
+
+\paragraph{Why a larger $k$ does not help.} A longer chain only prepends more $P$-states before $s_0$. If the set of states that satisfy $P$ and can still reach an error contains a \emph{cycle}, chains of any length exist and $k$-induction cannot succeed. I explored all $2^{3N}$ states for $N=2,3,4$:
+\begin{verbatim}
+ N  states  reach E  P-region  cycle  longest chain
+ 2      64       36        20  False  3
+ 3     512      432       176   True  infinite
+ 4    4096     3888      1072   True  infinite
+
+Shortest cycle in the P-region for N=3 (two tokens circulate while everybody is inactive):
+    p0  p1  p2 
+s0: .  .* .*
+s1: .* .* .    <- pass(2)
+s2: .* .  .*   <- pass(1)
+s3: .  .* .*   <- pass(0)
+every state of the cycle satisfies P and can still reach an error: True
+\end{verbatim}
+For $N=2$ the longest chain has 3 transitions, which is why $k=5$ suffices. For $N\ge3$ the region contains a cycle: two tokens circulating around the ring while all processes are inactive. Every state of that cycle satisfies $P$ and can reach an error, so plain $k$-induction on $P$ fails for every $k$. This is verified exhaustively only for $N\le4$; for larger $N$ it rests on the same argument.
+
+\subsection{The fix: strengthen the property}
+
+$\mathit{Inv}=\bigwedge_{i<j}\neg(t_i\wedge t_j)\wedge\bigwedge_i(c_i\to t_i)$ implies $P$ and is $1$-inductive: Z3 proves it by $1$-induction for $N=2,\dots,5$, and $\mathit{Inv}\wedge E$ is unsatisfiable. Finding it by hand needs an understanding of the protocol; the algorithms of the next section find a strengthening automatically.
+
+\section{Verification of safety (item 3)}
+
+\subsection{PDR}
+
+I implemented the algorithm of [P2~pp.22--26] on top of Z3. Cubes are conjunctions of literals, a frame $F_k$ is a set of cubes read as a DNF, and $R_k=\neg F_k$ over-approximates the states reachable in at most $k$ steps. The algorithm keeps the invariants of [P2~p.24]: $F_0=\neg I$, $F_{k+1}\to F_k$, and $\neg P\to F_k$. The loop of [P2~p.26] is: \texttt{get\_bad\_cube} is $\mathsf{SAT}(\neg F_k\wedge\neg P)$; \emph{blocking} [P2~p.25] checks that the cube $c$ does not meet $I$ and that it is inductive relative to $R_{k-1}$, i.e.\ $R_{k-1}\wedge T\wedge\neg c\wedge c'$ is unsat. If it is sat, the predecessor is blocked recursively at level $k-1$; reaching $F_0$ means the system is unsafe. A blocked cube is \emph{expanded} [P2~pp.23--24] by removing literals while it stays blocked, using the unsat core and a literal-dropping pass. Two additions that [P2~pp.24--26] does not detail: clauses are \emph{propagated} forward after each new frame, and the system is safe when two consecutive frames are equal. The option \texttt{requeue} puts a blocked obligation back at a higher level: it is faster on safe systems but may return error traces longer than the shortest one.
+
+For $N=3$ PDR finds the invariant
+\begin{verbatim}
+~c0 | ~c1
+~c0 | ~c2
+~c0 | t0
+~c0 | ~t2
+~c1 | t1
+~c2 | ~t1
+~c2 | t2
+~t0 | ~t1
+~t0 | ~t2
+~t1 | ~t2
+\end{verbatim}
+(each line is a clause, the negation of a blocked cube). The clauses say that at most one process is critical, at most one process holds the token, and $c_i\to t_i$. In the executed run this invariant is logically equivalent to my hand-made $\mathit{Inv}$ (both implications hold in the notebook), so PDR found the strengthening automatically. For other $N$ or other runs it may add clauses, but it is always an inductive invariant (Section~\ref{sec:verif}).
+
+\subsection{Interpolants through CHCs, and interpolants and invariants}
+
+\paragraph{Interpolant by CHCs.} If $A(x,w)\wedge B(y,w)$ is unsat, an interpolant is a predicate $C(w)$ over the shared variables with $A\to C$ and $C\wedge B\to\bot$ [P1~p.13]. These are two Horn clauses over an unknown predicate \texttt{Itp}: $\forall x,w.\,A\to\mathit{Itp}(w)$ and $\forall y,w.\,\mathit{Itp}(w)\wedge B\to\bot$. Spacer solves them and the solution is the interpolant [P3~pp.7--8]. As noted in [P3~p.8] the solution may be quantified; I remove the quantifier with Z3's \texttt{qe} tactic.
+
+\paragraph{The algorithm [P1~pp.18--21].} Let $R_n=I\wedge T^n$, $U_m=E\wedge(T^{-1})^m$ (the dual system) and $Q_{n,m}=R_n\wedge(X_n=Y_m)\wedge U_m$. Starting with $n=m=0$: (2)~if $Q_{n,m}$ is sat the system is \textbf{unsafe}; (3)~otherwise $C$ is the interpolant of $(R_n\wedge X_n=Y_m,\ U_m)$; (4)~if $C$ is an invariant of $T$ the system is \textbf{safe}; (5)~otherwise look for a majorant $S\supseteq C$ [P1~p.20]: start with $S=C$ and repeat: if $S\wedge T\wedge U_m$ is sat there is no majorant; else let $C^*$ be the interpolant of $(S\wedge T,\ U_m)$; if $C^*\to S$ then $S$ is the invariant, otherwise $S\leftarrow S\vee C^*$; (6)~if there is no majorant, increase $n$ or $m$ (alternately).
+
+By the theorem of [P1~p.18], if $S$ is an invariant of $T$, $R_n\to S$ and $S\wedge U_m$ is unsat, then $Q_{n',m'}$ is unsat for all $n'\ge n$, $m'\ge m$, so no error path of length $\ge n+m$ exists; shorter paths were excluded by the unsat $Q$-checks of the earlier iterations. The result of the algorithm is therefore the certificate $(n,m,S)$.
+
+\paragraph{Two variants.} By default Z3 \emph{inlines} the non-recursive predicate \texttt{Itp}, so the interpolant is the exact projection of $A$ and the majorant search becomes a symbolic breadth-first search of the reachable states (\emph{IMC strong}); the first iteration $(n,m)=(0,0)$ already succeeds, but the invariant is the whole reachable set. With inlining switched off (\emph{IMC weak}) Spacer has to learn a lemma from the $B$ side, both indices grow and the invariants are much smaller.
+
+\subsection{Spacer}
+
+The whole safety problem is one linear CHC system [P3~p.15]: $\forall X.\,I\to R$, $\ \forall X,X'.\,T\wedge R\to R'$, $\ \forall X.\,R\wedge E\to\bot$. If it is satisfiable, the model of $R$ is an inductive invariant that excludes $E$. Spacer is Z3's CHC engine, a generalised PDR [P3~p.24].
+
+\begin{verbatim}
+ alg          N  verdict  n  m  iterations  CHC calls  invariant size  time(s)
+ pdr          2    safe   -  -           5          -              17     0.05
+ spacer       2    safe   -  -           4          -              13     0.03
+ imc_strong   2    safe   0  0           1          6              44     0.47
+ imc_weak     2    safe   3  2           6          8              16     1.11
+ pdr          3    safe   -  -           5          -              26     0.09
+ spacer       3    safe   -  -           5          -              25     0.07
+ imc_strong   3    safe   0  0           1          8             118     3.59
+ imc_weak     3    safe   5  4          10         12              35    11.43
+ pdr          4    safe   -  -           7          -              44     0.61
+ spacer       4    safe   -  -           6          -              41     0.15
+ imc_strong   4    safe   0  0           1         10             386    24.59
+ imc_weak     4    safe   4  4           9         12              65    23.03
+\end{verbatim}
+
+\subsection{Independent verification}\label{sec:verif}
+
+I never trust the algorithm that produced an invariant. Each result is checked in four independent ways:
+\begin{enumerate}[nosep]
+\item \textbf{fresh Z3 solvers}: $I\to\mathit{Inv}$, $\mathit{Inv}\wedge T\to\mathit{Inv}'$, $\mathit{Inv}\to\neg E$ [P1~pp.9,16; P3~p.15]. For an IMC result $(n,m,S)$: $R_n\to S$, $S\wedge T\to S'$, $S\wedge U_m$ unsat, and no error within $n+m-1$ steps (BMC);
+\item the \textbf{predicate transformer} [P2~p.8]: $\mathit{Inv}\to wp_T(\mathit{Inv})$, with $wp_T(Q)=\bigwedge_{\text{moves}}(G\to Q[X/e])$, which is quantifier-free [P2~pp.6--8] and uses only the variables $X$;
+\item \textbf{cvc5}, a different SMT solver, on SMT-LIB text generated from the formulas;
+\item an \textbf{explicit-state check} without any solver: the formula is evaluated in plain Python over all $2^{3N}$ states with the plain-Python semantics ($N\le4$).
+\end{enumerate}
+This follows the idea of verifying a candidate model instead of searching for it [P3~pp.9--12]: a clause is valid iff its negation is unsat.
+\begin{verbatim}
+ alg          N |  z3   wp  cvc5  explicit
+ pdr          2 |   ok   ok    ok    ok
+ spacer       2 |   ok   ok    ok    ok
+ imc_strong   2 |   ok   ok    ok    ok
+ imc_weak     2 |   ok   ok    ok    ok
+ pdr          3 |   ok   ok    ok    ok
+ spacer       3 |   ok   ok    ok    ok
+ imc_strong   3 |   ok   ok    ok    ok
+ imc_weak     3 |   ok   ok    ok    ok
+ pdr          4 |   ok   ok    ok    ok
+ spacer       4 |   ok   ok    ok    ok
+ imc_strong   4 |   ok   ok    ok    ok
+ imc_weak     4 |   ok   ok    ok    ok
+\end{verbatim}
+Every invariant and certificate is accepted by every checker. For IMC results the object verified is the certificate $(n,m,S)$, and the \texttt{wp} check of $S$ is its inductiveness.
+
+\section{Token recovery: the unsafe variant (item 4)}
+
+The extra rule \emph{regen}$_i$ has guard $w_i\wedge\neg t_i$ and effect $t_i:=1$. BMC finds the shortest error trace [P1~p.12], which has 5 transitions for every $N\ge2$:
+\begin{verbatim}
+BMC: shortest error trace has 5 transitions (N=3)
+    p0  p1  p2 
+s0: .* .  . 
+s1: .* W  .    <- request(1)
+s2: .* W* .    <- regen(1)
+s3: W* W* .    <- request(0)
+s4: C* W* .    <- enter(0)
+s5: C* C* .    <- enter(1)
+trace valid in the plain-Python semantics: True
+\end{verbatim}
+One process requests and regenerates a token while another one already holds the original token; both enter. Table~\ref{tab:regen} shows that every algorithm detects the insecurity. The traces of BMC, PDR and IMC were validated step by step against the plain-Python semantics. Spacer reports only the verdict. PDR was run without \texttt{requeue}, so that the trace length equals the frame in which it was found (the shortest).
+\begin{table}[H]
+\centering
+\begin{verbatim}
+ algorithm       N  verdict  trace length  valid  time(s)
+ BMC             2   unsafe             5   True     0.01
+ BMC             3   unsafe             5   True     0.02
+ BMC             4   unsafe             5   True     0.03
+ BMC             5   unsafe             5   True     0.05
+ BMC             6   unsafe             5   True     0.07
+ PDR             2   unsafe             5   True     0.07
+ PDR             3   unsafe             5   True     0.31
+ PDR             4   unsafe             5   True     0.83
+ PDR             5   unsafe             5   True     2.27
+ PDR             6   unsafe             5   True     2.78
+ IMC strong      2   unsafe             5   True     1.79
+ IMC strong      3   unsafe             5   True     5.65
+ IMC strong      4   unsafe             5   True    12.50
+ IMC weak        2   unsafe             5   True     0.66
+ IMC weak        3   unsafe             5   True     1.96
+ IMC weak        4   unsafe             5   True     4.48
+ Spacer          2   unsafe             -      -     0.06
+ Spacer          3   unsafe             -      -     0.10
+ Spacer          4   unsafe             -      -     0.14
+ Spacer          5   unsafe             -      -     0.26
+ Spacer          6   unsafe             -      -     0.43
+\end{verbatim}
+\caption{Unsafe variant: verdict, length of the error trace and its validity.}
+\label{tab:regen}
+\end{table}
+
+\section{Comparison for growing $N$ (item 5)}
+
+Each (algorithm, $N$) is run in its own process with a time limit of 120\,s (T/O = no result in time; larger $N$ are then skipped). The invariant found is verified (Z3 and $wp$) outside the measured time. ``Iterations'' means frames for PDR, maximum level for Spacer and outer-loop iterations for IMC. ``Invariant size'' is the number of distinct sub-terms of the formula, a rough measure since the tools produce different shapes. Each cell is one run on a shared machine, so small differences are not significant.
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{rrrrr}
+\toprule
+$N$ & PDR & Spacer & IMC weak & IMC strong \\
+\midrule
+2 & 0.06 & 0.07 & 0.85 & 0.52 \\
+3 & 0.14 & 0.22 & 6.31 & 3.66 \\
+4 & 0.51 & 0.21 & 22.66 & 23.98 \\
+5 & 0.75 & 0.68 & 52.03 & -- \\
+6 & 1.11 & 0.83 & -- & -- \\
+8 & 2.62 & 1.39 & -- & -- \\
+10 & 6.03 & 4.49 & -- & -- \\
+12 & 10.79 & 10.71 & -- & -- \\
+14 & 18.48 & 25.73 & -- & -- \\
+\bottomrule
+\end{tabular}
+\caption{Running time in seconds.}
+\label{tab:time}
+\end{table}
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{rrrrr}
+\toprule
+$N$ & PDR & Spacer & IMC weak & IMC strong \\
+\midrule
+2 & 5 / 14 & 4 / 13 & 5 / 15 & 1 / 45 \\
+3 & 5 / 26 & 7 / 25 & 7 / 46 & 1 / 117 \\
+4 & 5 / 39 & 7 / 41 & 9 / 64 & 1 / 508 \\
+5 & 7 / 58 & 8 / 61 & 9 / 112 & -- \\
+6 & 7 / 83 & 9 / 85 & -- & -- \\
+8 & 9 / 125 & 11 / 145 & -- & -- \\
+10 & 11 / 189 & 13 / 221 & -- & -- \\
+12 & 13 / 242 & 15 / 313 & -- & -- \\
+14 & 16 / 326 & 17 / 421 & -- & -- \\
+\bottomrule
+\end{tabular}
+\caption{Iterations / invariant size (AST nodes).}
+\label{tab:itsize}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{tp3_scaling.png}
+\caption{Running time, iterations and invariant size as a function of $N$ (crosses: timeouts).}
+\label{fig:scaling}
+\end{figure}
+
+\paragraph{Reading the data.}
+
+\begin{itemize}
+\item \textbf{PDR and Spacer} solve every $N$ up to 14 in this run (18\,s and 26\,s at $N=14$). From $N=5$ on they are within a factor of two of each other and neither is consistently faster: Spacer is clearly faster for $N=6, 8, 10$, PDR for $N=14$ and they are about equal for $N=5, 12$. For $N\le4$ both take less than a second (Spacer is up to 2.4 times faster at $N=4$). Both need a number of frames (levels) that grows roughly linearly with $N$ (16 and 17 at $N=14$).
+\item \textbf{Invariant size.} At $N=14$ the PDR invariant has 326 AST nodes and the Spacer invariant 421; for every $N\ge4$ PDR's is the smaller or equal. Both grow roughly quadratically (the invariant needs $O(N^2)$ clauses of the kind $\neg(t_i\wedge t_j)$).
+\item \textbf{Interpolants and invariants.} With exact (strong) interpolants the algorithm is a symbolic breadth-first search: it succeeds at $(n,m)=(0,0)$ but the invariant is the whole reachable set, so time and size explode (0.5, 3.7 and 24.0\,s and 45, 117 and 508 AST nodes for $N=2,3,4$; larger $N$ were not run). With weak interpolants the invariants stay small (112 AST nodes at $N=5$) and both $n$ and $m$ grow, but the time is still 52\,s at $N=5$ against 0.75\,s (PDR) and 0.68\,s (Spacer): about two orders of magnitude slower.
+\item \textbf{Why PDR and Spacer win here.} They learn clause by clause what the proof needs, generalising from the states that block it. IMC with strong interpolants needs a description of the whole reachable set ($3N\cdot2^{N-1}$ states), and with weak interpolants it still unrolls the system $n+m$ steps for every interpolant and solves a new Horn problem each time. I did not profile this further.
+\item \textbf{$k$-induction} gives no proof for $N\ge3$ for any $k$ (Section~3).
+\item \textbf{Longer run during development.} With a limit of 300\,s and larger $N$, PDR and Spacer solved $N=16$ in 24\,s and 39\,s, IMC strong did not finish $N=6$, and IMC weak needed 229\,s at $N=8$. That run is not part of the notebook, so these four numbers are not reproduced by it; the picture is the same as above.
+\end{itemize}
+
+
+\section{Tests and limitations}
+
+The notebook contains the two tests I use, and I will keep extending them. Test~1 checks the model (Z3 relation against the plain-Python semantics, number of reachable states, BMC trace of the variant). Test~2 checks that every algorithm's result is verified, that all algorithms report the variant as unsafe with a valid trace, and that wrong invariants are rejected, so that the checkers are not vacuous.
+
+\begin{itemize}
+
+\item My PDR is a simple Python implementation, not \texttt{pdr\_lia.py}, tested only on this system, so its numbers say little about other PDR implementations. Spacer is a C++ engine inside Z3, so wall-clock times of the two are not a fair comparison of the algorithms.
+\item Times are single runs on a shared machine; another machine or another Z3 version can change them, and Spacer's invariants and iteration counts vary slightly from run to run. There is no statistical analysis.
+\item The notebook benchmark is limited by time: $N\le14$ for PDR and Spacer, $N\le5$ for IMC weak and $N\le4$ for IMC strong.
+\item The two IMC variants differ only in one Z3 option. Other interpolation engines, such as the one mentioned in [P1~p.13], were not tried.
+\item The statement that $k$-induction fails for every $k$ is verified exhaustively for $N\le4$ only; the explicit-state check of invariants is limited to $N\le4$.
+\item Experiments cover $N\le14$; nothing here proves safety for all $N$. My hand-made $\mathit{Inv}$ is an argument for the general case, but I verified it mechanically only for $N\le5$.
+\item PDR with \texttt{requeue} (used for the safe systems, because it is faster) may return error traces longer than the shortest one; for the unsafe variant I used it without \texttt{requeue}.
+\item Only Exercise~1 was provided and solved. The control-flow-automata part of the assignment ([P2~pp.10--21], [P3~pp.9--12]) is not covered.
+
+\end{itemize}
+
+\section*{References (course notes)}
+\begin{itemize}[nosep]
+\item[{[P1]}] Chapter~4: SAT-based Model Checking, part~1 (21 pages): SFOTS, reachability and unsafety, $Q_{n,m}$, interpolants and invariants, the interpolants-and-invariants algorithm.
+\item[{[P2]}] Chapter~4: SAT-based Model Checking, part~2 (30 pages): predicate transformers, CFAs, PDR.
+\item[{[P3]}] Chapter~4: SAT-based Model Checking, part~3 (26 pages): constrained Horn clauses, interpolants by CHCs, CHC systems for safety, CHCs and PDR.
+\end{itemize}
+
+\end{document}
