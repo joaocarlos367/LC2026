@@ -9,6 +9,7 @@
 \usepackage{graphicx}
 \usepackage{enumitem}
 \usepackage{lmodern}
+\usepackage{xurl}
 \usepackage[hidelinks]{hyperref}
 \setlength{\parskip}{0.5em}
 \setlength{\parindent}{0pt}
@@ -20,7 +21,7 @@
 Safety Verification with PDR, Interpolants and Invariants, and Spacer\\[0.3em]
 \large Practical Assignment 3, Exercise 1}
 \author{Samir Mansour\\ BSc in Computer Science, University of Minho}
-\date{\today}
+
 
 \begin{document}
 \maketitle
@@ -29,9 +30,7 @@ Safety Verification with PDR, Interpolants and Invariants, and Spacer\\[0.3em]
 
 This report solves Exercise~1 of Practical Assignment~3: mutual exclusion on a ring of $N$ processes with a token. The code, the outputs and the plots are in the executed notebook \texttt{tp3\_ex1\_ring\_mutex\_en.ipynb}; every table below is copied from its output.
 
-\paragraph{Sources.} I use only the problem statement and \textbf{Chapter~4 of the course notes, parts~1, 2 and~3}. I cite them as [P1~p.$x$], [P2~p.$x$], [P3~p.$x$], where $x$ is the page of the PDF of that part (see the list at the end).
-
-\paragraph{Assumptions.} The course file \texttt{pdr\_lia.py} and the $k$-induction of TP2 were not available to me. I therefore wrote my own PDR, following the algorithm of [P2~pp.22--26], and used the $k$-induction conditions of [P1~p.7]. Only Exercise~1 was provided, so the other parts of the assignment are not covered.
+\paragraph{Sources.} I use only the problem statement, \textbf{Chapter~4 of the course notes, parts~1, 2 and~3} (sections 4.1, 4.2 and 4.3), and the PDR algorithm (description and pySMT code) that the professor provided in the course repository: section ``Property Directed Reachability (PDR)'' of part~2 of Chapter~4, \url{https://github.com/jmvalenca/LC/blob/main/Textos/Cap4_Verificacao_de_Modelos_parte2.md#property-directed-reachability-pdr}. I cite it as [PDR]. Chapters 4.1 to 4.3 were downloaded as PDF files; this is why I cite them by page and by point of the text, as [P1~p.$x$], [P2~p.$x$], [P3~p.$x$], where $x$ is the page of the PDF of that part (see the list at the end). The use of an AI assistant is declared in Section~\ref{sec:ai}.
 
 \section{The model (item 1)}
 
@@ -107,24 +106,35 @@ $\mathit{Inv}=\bigwedge_{i<j}\neg(t_i\wedge t_j)\wedge\bigwedge_i(c_i\to t_i)$ i
 
 \section{Verification of safety (item 3)}
 
-\subsection{PDR}
+\subsection{PDR}\label{sec:pdr}
 
-I implemented the algorithm of [P2~pp.22--26] on top of Z3. Cubes are conjunctions of literals, a frame $F_k$ is a set of cubes read as a DNF, and $R_k=\neg F_k$ over-approximates the states reachable in at most $k$ steps. The algorithm keeps the invariants of [P2~p.24]: $F_0=\neg I$, $F_{k+1}\to F_k$, and $\neg P\to F_k$. The loop of [P2~p.26] is: \texttt{get\_bad\_cube} is $\mathsf{SAT}(\neg F_k\wedge\neg P)$; \emph{blocking} [P2~p.25] checks that the cube $c$ does not meet $I$ and that it is inductive relative to $R_{k-1}$, i.e.\ $R_{k-1}\wedge T\wedge\neg c\wedge c'$ is unsat. If it is sat, the predecessor is blocked recursively at level $k-1$; reaching $F_0$ means the system is unsafe. A blocked cube is \emph{expanded} [P2~pp.23--24] by removing literals while it stays blocked, using the unsat core and a literal-dropping pass. Two additions that [P2~pp.24--26] does not detail: clauses are \emph{propagated} forward after each new frame, and the system is safe when two consecutive frames are equal. The option \texttt{requeue} puts a blocked obligation back at a higher level: it is faster on safe systems but may return error traces longer than the shortest one.
+I use the PDR algorithm that the professor provided in the course repository (a description and a pySMT implementation), cited as [PDR]; the same algorithm is described in [P2~pp.22--26]. Cubes are conjunctions of literals, a frame $F_k$ is a set of cubes read as a DNF, and $R_k=\neg F_k$ over-approximates the states reachable in at most $k$ steps, with $F_0=\neg I$, $F_{k+1}\to F_k$ and $\neg P\to F_k$ [PDR]. The loop is: \texttt{get\_bad\_cube} is $\mathsf{SAT}(R_k\wedge\neg P)$; \emph{blocking} a cube $c$ at level $k$ asks whether $c$ is inductive relative to $R_{k-1}$, i.e.\ whether $R_{k-1}\wedge T\wedge\neg c\wedge c'$ is unsat [PDR]; if it is sat, the predecessor found is blocked first, at level $k-1$, and reaching the initial states means that the system is unsafe; a blocked cube is \emph{expanded} by dropping literals; the system is safe when two consecutive frames are equal [PDR]. The Z3 formulas of the ring are translated to pySMT with pySMT's own converter, and the SAT queries are solved by Z3 through pySMT.
+
+\paragraph{Corrections to the code of [PDR].} The code as given does not terminate on this system: during development I ran it on the ring with $N=2$ and it had not finished after 60\,s, and it did not terminate on about one in five random systems with three Booleans either (this observation is from development; the notebook contains only the corrected version). I changed five things and kept the structure of the algorithm:
+\begin{enumerate}[nosep]
+\item \emph{Propagation.} After a new frame is added, each cube blocked at level $j$ is pushed to level $j+1$ if it is still blocked there. The code of [PDR] has no such step, so the cubes learned at a low level never reach the last frame and ``two equal frames'' never happens.
+\item \emph{Initiation.} A blocked cube must not contain an initial state; the code only checked the relative-inductiveness query, which can, in principle, exclude an initial state from the frames.
+\item \emph{Recursion.} Blocking is a real recursion that returns the path found, so a counterexample is an explicit trace (initial state first) that can be checked.
+\item \emph{Expansion.} Literals of a blocked cube are dropped one at a time while the cube stays disjoint from $I$ and relatively inductive (the ``trivial'' expansion algorithm of [PDR] with the two conditions), so that one clause blocks many states.
+\item \emph{Clean-up.} The frames are reset in each call, the duplicated methods are removed, and the invariant is returned.
+\end{enumerate}
+Propagation and the changes 2 to 4 are mine; the loop, the blocking query and the stop test are those of [PDR].
 
 For $N=3$ PDR finds the invariant
 \begin{verbatim}
+t0 | ~c0
+t1 | ~c1
+t2 | ~c2
 ~c0 | ~c1
 ~c0 | ~c2
-~c0 | t0
-~c0 | ~t2
-~c1 | t1
-~c2 | ~t1
-~c2 | t2
+~c1 | ~c2
+~c1 | ~t2
 ~t0 | ~t1
 ~t0 | ~t2
 ~t1 | ~t2
+t0 | t1 | t2
 \end{verbatim}
-(each line is a clause, the negation of a blocked cube). The clauses say that at most one process is critical, at most one process holds the token, and $c_i\to t_i$. In the executed run this invariant is logically equivalent to my hand-made $\mathit{Inv}$ (both implications hold in the notebook), so PDR found the strengthening automatically. For other $N$ or other runs it may add clauses, but it is always an inductive invariant (Section~\ref{sec:verif}).
+(each line is a clause, the negation of a blocked cube). In the executed run this invariant implies my hand-made $\mathit{Inv}$ and is strictly stronger (the notebook checks both implications): besides ``at most one token'' and $c_i\to t_i$ it contains, for example, $t_0\vee t_1\vee t_2$ (some process has the token) and ``at most one process is critical''. PDR found a strengthening of $P$ without any knowledge of the protocol, and it is always an inductive invariant that excludes the error (Section~\ref{sec:verif}).
 
 \subsection{Interpolants through CHCs, and interpolants and invariants}
 
@@ -142,18 +152,18 @@ The whole safety problem is one linear CHC system [P3~p.15]: $\forall X.\,I\to R
 
 \begin{verbatim}
  alg          N  verdict  n  m  iterations  CHC calls  invariant size  time(s)
- pdr          2    safe   -  -           5          -              17     0.05
- spacer       2    safe   -  -           4          -              13     0.03
- imc_strong   2    safe   0  0           1          6              44     0.47
- imc_weak     2    safe   3  2           6          8              16     1.11
- pdr          3    safe   -  -           5          -              26     0.09
- spacer       3    safe   -  -           5          -              25     0.07
- imc_strong   3    safe   0  0           1          8             118     3.59
- imc_weak     3    safe   5  4          10         12              35    11.43
- pdr          4    safe   -  -           7          -              44     0.61
- spacer       4    safe   -  -           6          -              41     0.15
- imc_strong   4    safe   0  0           1         10             386    24.59
- imc_weak     4    safe   4  4           9         12              65    23.03
+ pdr          2    safe   -  -           4          -              14     0.08
+ spacer       2    safe   -  -           6          -              13     0.09
+ imc_strong   2    safe   0  0           1          6              45     0.60
+ imc_weak     2    safe   2  2           5          7              14     1.15
+ pdr          3    safe   -  -           5          -              25     0.36
+ spacer       3    safe   -  -           6          -              25     0.14
+ imc_strong   3    safe   0  0           1          8             118     3.85
+ imc_weak     3    safe   4  3           8         10              33     7.04
+ pdr          4    safe   -  -           5          -              34     0.52
+ spacer       4    safe   -  -           7          -              41     0.16
+ imc_strong   4    safe   0  0           1         10             317    25.69
+ imc_weak     4    safe   5  4          10         12              63    28.44
 \end{verbatim}
 
 \subsection{Independent verification}\label{sec:verif}
@@ -193,11 +203,11 @@ s0: .* .  .
 s1: .* W  .    <- request(1)
 s2: .* W* .    <- regen(1)
 s3: W* W* .    <- request(0)
-s4: C* W* .    <- enter(0)
-s5: C* C* .    <- enter(1)
+s4: W* C* .    <- enter(1)
+s5: C* C* .    <- enter(0)
 trace valid in the plain-Python semantics: True
 \end{verbatim}
-One process requests and regenerates a token while another one already holds the original token; both enter. Table~\ref{tab:regen} shows that every algorithm detects the insecurity. The traces of BMC, PDR and IMC were validated step by step against the plain-Python semantics. Spacer reports only the verdict. PDR was run without \texttt{requeue}, so that the trace length equals the frame in which it was found (the shortest).
+One process requests and regenerates a token while another one already holds the original token; both enter. Table~\ref{tab:regen} shows that every algorithm detects the insecurity. The traces of BMC, PDR and IMC were validated step by step against the plain-Python semantics. Spacer reports only the verdict. For PDR the length of the trace equals the level of the frame in which the bad cube was found.
 \begin{table}[H]
 \centering
 \begin{verbatim}
@@ -205,24 +215,24 @@ One process requests and regenerates a token while another one already holds the
  BMC             2   unsafe             5   True     0.01
  BMC             3   unsafe             5   True     0.02
  BMC             4   unsafe             5   True     0.03
- BMC             5   unsafe             5   True     0.05
+ BMC             5   unsafe             5   True     0.06
  BMC             6   unsafe             5   True     0.07
- PDR             2   unsafe             5   True     0.07
- PDR             3   unsafe             5   True     0.31
- PDR             4   unsafe             5   True     0.83
- PDR             5   unsafe             5   True     2.27
- PDR             6   unsafe             5   True     2.78
- IMC strong      2   unsafe             5   True     1.79
- IMC strong      3   unsafe             5   True     5.65
- IMC strong      4   unsafe             5   True    12.50
- IMC weak        2   unsafe             5   True     0.66
- IMC weak        3   unsafe             5   True     1.96
- IMC weak        4   unsafe             5   True     4.48
- Spacer          2   unsafe             -      -     0.06
- Spacer          3   unsafe             -      -     0.10
- Spacer          4   unsafe             -      -     0.14
- Spacer          5   unsafe             -      -     0.26
- Spacer          6   unsafe             -      -     0.43
+ PDR             2   unsafe             5   True     0.11
+ PDR             3   unsafe             5   True     0.41
+ PDR             4   unsafe             5   True     1.58
+ PDR             5   unsafe             5   True     2.69
+ PDR             6   unsafe             5   True     7.54
+ IMC strong      2   unsafe             5   True     1.99
+ IMC strong      3   unsafe             5   True     5.71
+ IMC strong      4   unsafe             5   True    14.21
+ IMC weak        2   unsafe             5   True     1.00
+ IMC weak        3   unsafe             5   True     2.45
+ IMC weak        4   unsafe             5   True     4.99
+ Spacer          2   unsafe             -      -     0.05
+ Spacer          3   unsafe             -      -     0.13
+ Spacer          4   unsafe             -      -     0.25
+ Spacer          5   unsafe             -      -     0.36
+ Spacer          6   unsafe             -      -     0.52
 \end{verbatim}
 \caption{Unsafe variant: verdict, length of the error trace and its validity.}
 \label{tab:regen}
@@ -238,15 +248,15 @@ Each (algorithm, $N$) is run in its own process with a time limit of 120\,s (T/O
 \toprule
 $N$ & PDR & Spacer & IMC weak & IMC strong \\
 \midrule
-2 & 0.06 & 0.07 & 0.85 & 0.52 \\
-3 & 0.14 & 0.22 & 6.31 & 3.66 \\
-4 & 0.51 & 0.21 & 22.66 & 23.98 \\
-5 & 0.75 & 0.68 & 52.03 & -- \\
-6 & 1.11 & 0.83 & -- & -- \\
-8 & 2.62 & 1.39 & -- & -- \\
-10 & 6.03 & 4.49 & -- & -- \\
-12 & 10.79 & 10.71 & -- & -- \\
-14 & 18.48 & 25.73 & -- & -- \\
+2 & 0.09 & 0.14 & 1.06 & 0.64 \\
+3 & 0.26 & 0.17 & 5.53 & 3.75 \\
+4 & 0.52 & 0.45 & 24.08 & 25.83 \\
+5 & 1.05 & 0.79 & 43.58 & -- \\
+6 & 1.79 & 0.96 & -- & -- \\
+8 & 5.50 & 2.77 & -- & -- \\
+10 & 13.02 & 5.74 & -- & -- \\
+12 & 22.25 & 16.51 & -- & -- \\
+14 & 37.86 & 42.43 & -- & -- \\
 \bottomrule
 \end{tabular}
 \caption{Running time in seconds.}
@@ -259,15 +269,15 @@ $N$ & PDR & Spacer & IMC weak & IMC strong \\
 \toprule
 $N$ & PDR & Spacer & IMC weak & IMC strong \\
 \midrule
-2 & 5 / 14 & 4 / 13 & 5 / 15 & 1 / 45 \\
-3 & 5 / 26 & 7 / 25 & 7 / 46 & 1 / 117 \\
-4 & 5 / 39 & 7 / 41 & 9 / 64 & 1 / 508 \\
-5 & 7 / 58 & 8 / 61 & 9 / 112 & -- \\
-6 & 7 / 83 & 9 / 85 & -- & -- \\
-8 & 9 / 125 & 11 / 145 & -- & -- \\
-10 & 11 / 189 & 13 / 221 & -- & -- \\
-12 & 13 / 242 & 15 / 313 & -- & -- \\
-14 & 16 / 326 & 17 / 421 & -- & -- \\
+2 & 4 / 14 & 5 / 13 & 5 / 14 & 1 / 44 \\
+3 & 5 / 25 & 6 / 25 & 7 / 37 & 1 / 117 \\
+4 & 5 / 32 & 8 / 41 & 9 / 65 & 1 / 579 \\
+5 & 6 / 43 & 9 / 61 & 9 / 85 & -- \\
+6 & 7 / 53 & 9 / 85 & -- & -- \\
+8 & 9 / 91 & 11 / 145 & -- & -- \\
+10 & 11 / 132 & 13 / 221 & -- & -- \\
+12 & 13 / 174 & 15 / 313 & -- & -- \\
+14 & 15 / 219 & 17 / 421 & -- & -- \\
 \bottomrule
 \end{tabular}
 \caption{Iterations / invariant size (AST nodes).}
@@ -284,37 +294,39 @@ $N$ & PDR & Spacer & IMC weak & IMC strong \\
 \paragraph{Reading the data.}
 
 \begin{itemize}
-\item \textbf{PDR and Spacer} solve every $N$ up to 14 in this run (18\,s and 26\,s at $N=14$). From $N=5$ on they are within a factor of two of each other and neither is consistently faster: Spacer is clearly faster for $N=6, 8, 10$, PDR for $N=14$ and they are about equal for $N=5, 12$. For $N\le4$ both take less than a second (Spacer is up to 2.4 times faster at $N=4$). Both need a number of frames (levels) that grows roughly linearly with $N$ (16 and 17 at $N=14$).
-\item \textbf{Invariant size.} At $N=14$ the PDR invariant has 326 AST nodes and the Spacer invariant 421; for every $N\ge4$ PDR's is the smaller or equal. Both grow roughly quadratically (the invariant needs $O(N^2)$ clauses of the kind $\neg(t_i\wedge t_j)$).
-\item \textbf{Interpolants and invariants.} With exact (strong) interpolants the algorithm is a symbolic breadth-first search: it succeeds at $(n,m)=(0,0)$ but the invariant is the whole reachable set, so time and size explode (0.5, 3.7 and 24.0\,s and 45, 117 and 508 AST nodes for $N=2,3,4$; larger $N$ were not run). With weak interpolants the invariants stay small (112 AST nodes at $N=5$) and both $n$ and $m$ grow, but the time is still 52\,s at $N=5$ against 0.75\,s (PDR) and 0.68\,s (Spacer): about two orders of magnitude slower.
+\item \textbf{PDR and Spacer} solve every $N$ up to 14 in this run (38\,s and 42\,s at $N=14$); for $N\le2$ both take less than a second. For $N\ge3$ Spacer is clearly faster for $N=3, 5, 6, 8, 10, 12$ (by a factor of at most 2.3, at $N=10$), the two are about equal for $N=4, 14$ and PDR is not the faster one for any of these. The two grow at a similar rate; Spacer is a C++ engine, so this is not a fair comparison of the algorithms (Section~\ref{sec:tests}). Both need a number of frames (levels) that grows roughly linearly with $N$ (15 and 17 at $N=14$).
+\item \textbf{Invariant size.} At $N=14$ the PDR invariant has 219 AST nodes and the Spacer invariant 421; for every $N\ge4$ PDR's is the smaller. I did not investigate why. Both grow with $N$ (already my hand-made $\mathit{Inv}$ has $O(N^2)$ clauses of the kind $\neg(t_i\wedge t_j)$).
+\item \textbf{Interpolants and invariants.} With exact (strong) interpolants the algorithm is a symbolic breadth-first search: it succeeds at $(n,m)=(0,0)$ but the invariant is the whole reachable set, so time and size explode (0.6, 3.7 and 25.8\,s and 44, 117 and 579 AST nodes for $N=2,3,4$; larger $N$ were not run). With weak interpolants the invariants stay small (85 AST nodes at $N=5$) and both $n$ and $m$ grow, but the time is still 44\,s at $N=5$ against 1.05\,s (PDR) and 0.79\,s (Spacer): 42 and 55 times slower.
 \item \textbf{Why PDR and Spacer win here.} They learn clause by clause what the proof needs, generalising from the states that block it. IMC with strong interpolants needs a description of the whole reachable set ($3N\cdot2^{N-1}$ states), and with weak interpolants it still unrolls the system $n+m$ steps for every interpolant and solves a new Horn problem each time. I did not profile this further.
 \item \textbf{$k$-induction} gives no proof for $N\ge3$ for any $k$ (Section~3).
-\item \textbf{Longer run during development.} With a limit of 300\,s and larger $N$, PDR and Spacer solved $N=16$ in 24\,s and 39\,s, IMC strong did not finish $N=6$, and IMC weak needed 229\,s at $N=8$. That run is not part of the notebook, so these four numbers are not reproduced by it; the picture is the same as above.
 \end{itemize}
 
 
-\section{Tests and limitations}
+\section{Tests and limitations}\label{sec:tests}
 
-The notebook contains the two tests I use, and I will keep extending them. Test~1 checks the model (Z3 relation against the plain-Python semantics, number of reachable states, BMC trace of the variant). Test~2 checks that every algorithm's result is verified, that all algorithms report the variant as unsafe with a valid trace, and that wrong invariants are rejected, so that the checkers are not vacuous.
+The notebook contains the two tests I use, and I will keep extending them. Test~1 checks the model (Z3 relation against the plain-Python semantics, number of reachable states, BMC trace of the variant). Test~2 checks that every algorithm's result is verified, that all algorithms report the variant as unsafe with a valid trace, that the corrected PDR agrees with an explicit search on 15 random systems with three Booleans, and that wrong invariants are rejected, so that the checkers are not vacuous.
 
 \begin{itemize}
 
-\item My PDR is a simple Python implementation, not \texttt{pdr\_lia.py}, tested only on this system, so its numbers say little about other PDR implementations. Spacer is a C++ engine inside Z3, so wall-clock times of the two are not a fair comparison of the algorithms.
+\item The PDR is the code of [PDR] with my corrections: a simple Python implementation on top of pySMT, tested on this system and on small random systems, so its times say little about other PDR implementations. Spacer is a C++ engine inside Z3, so wall-clock times of the two are not a fair comparison of the algorithms. The expansion of cubes is the simple literal-dropping one. Other expansion algorithms exist [PDR] and could change the invariant sizes and the times; I did not try them.
 \item Times are single runs on a shared machine; another machine or another Z3 version can change them, and Spacer's invariants and iteration counts vary slightly from run to run. There is no statistical analysis.
 \item The notebook benchmark is limited by time: $N\le14$ for PDR and Spacer, $N\le5$ for IMC weak and $N\le4$ for IMC strong.
 \item The two IMC variants differ only in one Z3 option. Other interpolation engines, such as the one mentioned in [P1~p.13], were not tried.
 \item The statement that $k$-induction fails for every $k$ is verified exhaustively for $N\le4$ only; the explicit-state check of invariants is limited to $N\le4$.
 \item Experiments cover $N\le14$; nothing here proves safety for all $N$. My hand-made $\mathit{Inv}$ is an argument for the general case, but I verified it mechanically only for $N\le5$.
-\item PDR with \texttt{requeue} (used for the safe systems, because it is faster) may return error traces longer than the shortest one; for the unsafe variant I used it without \texttt{requeue}.
 \item Only Exercise~1 was provided and solved. The control-flow-automata part of the assignment ([P2~pp.10--21], [P3~pp.9--12]) is not covered.
 
 \end{itemize}
 
+\section{Use of AI}\label{sec:ai}
+
+I used an AI assistant, Claude, to better explain the chapters 4.1 to 4.3 and to help me understand the material. It also assisted me in writing the report and expressing my thoughts more clearly.
 \section*{References (course notes)}
 \begin{itemize}[nosep]
 \item[{[P1]}] Chapter~4: SAT-based Model Checking, part~1 (21 pages): SFOTS, reachability and unsafety, $Q_{n,m}$, interpolants and invariants, the interpolants-and-invariants algorithm.
 \item[{[P2]}] Chapter~4: SAT-based Model Checking, part~2 (30 pages): predicate transformers, CFAs, PDR.
 \item[{[P3]}] Chapter~4: SAT-based Model Checking, part~3 (26 pages): constrained Horn clauses, interpolants by CHCs, CHC systems for safety, CHCs and PDR.
+\item[{[PDR]}] ``Property Directed Reachability (PDR)'', section of part~2 of Chapter~4 in the course repository provided by the professor: the description of the algorithm and its pySMT code (no page numbers). \url{https://github.com/jmvalenca/LC/blob/main/Textos/Cap4_Verificacao_de_Modelos_parte2.md#property-directed-reachability-pdr}
 \end{itemize}
 
 \end{document}
